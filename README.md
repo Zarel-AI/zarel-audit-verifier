@@ -13,7 +13,7 @@ one on its own.
 
 ## Building and testing
 
-Each package builds and tests on its own, on Node 18 or later:
+Each package builds and tests on its own, on Node 22.12 or later (pkijs 4 and asn1js 4 are ESM only, which `require` loads from 22.12):
 
 ```bash
 cd packages/audit-chain   # or packages/audit-tsa

@@ -19,7 +19,6 @@ const CONTENT: ChainedEventContent = {
     actor_role: 'owner',
     payload: { amount: 100, note: 'hello' },
     policy_version: 'v1',
-    rule_evaluations: null,
 };
 
 const hex = (b: Uint8Array): string => Buffer.from(b).toString('hex');
@@ -31,7 +30,7 @@ describe('audit-chain golden vectors', () => {
 
     it('genesis event (seq=1, prev=GENESIS) hashes to the pinned value', () => {
         const h = chainHash({ content: CONTENT, prevHash: GENESIS, seq: 1 });
-        expect(hex(h)).toBe('dd3773fbfd9cc05aab1c9e48c242442702a9533acd7fa03789605afaf8a443a7');
+        expect(hex(h)).toBe('63e948769ce9c32d819db3b1bcced828b94e3fb5d69474b4b395d42b05cf33f5');
     });
 
     it('second event links to the genesis head and hashes to the pinned value', () => {
@@ -41,7 +40,7 @@ describe('audit-chain golden vectors', () => {
             prevHash: h1,
             seq: 2,
         });
-        expect(hex(h2)).toBe('591a3ecd07876e33b1119269a438d9c3b8fb992a0b2a0fb5704d08001bb1d761');
+        expect(hex(h2)).toBe('4c5bffb7ba9f602a55c6e64cfafeec7fbf5bd5c64b883d6ef38bfc3fb642acfe');
     });
 
     it('canonical encoding is independent of key insertion order (incl. nested JSON)', () => {
@@ -55,7 +54,6 @@ describe('audit-chain golden vectors', () => {
             actor_role: CONTENT.actor_role,
             payload: { note: 'hello', amount: 100 },
             policy_version: CONTENT.policy_version,
-            rule_evaluations: null,
         };
         expect(hex(canonicalEventEncode(reordered))).toBe(hex(canonicalEventEncode(CONTENT)));
     });
@@ -79,7 +77,7 @@ describe('audit-chain golden vectors', () => {
         expect(hex(h)).toBe(
             hex(chainHash({ content: numContent({ amount: 100.50 }), prevHash: GENESIS, seq: 1 })),
         );
-        expect(hex(h)).toBe('037fde32ec07a091381911545563c6f5a8b7ea140171dc5427e5e8aae4753fff');
+        expect(hex(h)).toBe('c0a706c69309fc68532b1bf26a4e17f718d4a850f6630864a236c831a8000490');
     });
 
     it('integer ≡ decimal ≡ exponent: 100, 100.0, 1e2 share one canonical hash', () => {
@@ -105,7 +103,7 @@ describe('audit-chain golden vectors', () => {
         const enc = Buffer.from(canonicalEventEncode(numContent({ '10': 'a', '2': 'b', '1': 'c' }))).toString('utf8');
         expect(enc).toContain('"payload":{"1":"c","2":"b","10":"a"}');
         const h = chainHash({ content: numContent({ '10': 'a', '2': 'b', '1': 'c' }), prevHash: GENESIS, seq: 1 });
-        expect(hex(h)).toBe('ad184e55fa574549f18c70879125f8d4c8391da67ff559fa48708f6adc426e94');
+        expect(hex(h)).toBe('f64f0f050cca23e249859453ee8e55f62a5eb21c18a39ee5fd24843c40ed92e8');
     });
 
     it('large/small magnitudes & exponents are stable (pinned encoding)', () => {

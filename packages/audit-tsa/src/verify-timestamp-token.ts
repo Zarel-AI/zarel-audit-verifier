@@ -117,7 +117,7 @@ export function findSignerCert(certs: Certificate[], signerInfo: SignerInfo): Ce
 /** Verify the CMS signature over the signed attributes (re-tagged [0] IMPLICIT → SET OF) + messageDigest binding. */
 function verifyCmsSignature(parsed: ParsedToken): boolean {
     const { signerInfo, signedAttrs, signerX509, tstBytes } = parsed;
-    const hashName = DIGEST_OID_TO_HASH[signerInfo.digestAlgorithm.algorithmId];
+    const hashName = (Object.prototype.hasOwnProperty.call(DIGEST_OID_TO_HASH, signerInfo.digestAlgorithm.algorithmId) ? DIGEST_OID_TO_HASH[signerInfo.digestAlgorithm.algorithmId] : undefined);
     if (!hashName) {
         return false;
     }

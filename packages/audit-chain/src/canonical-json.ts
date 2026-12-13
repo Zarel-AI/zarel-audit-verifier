@@ -97,7 +97,7 @@ function encodeNode(value: unknown): string {
         // re-sorting would force lexical order on integer keys and diverge from
         // the shipped format.
         for (const key of Object.keys(obj)) {
-            const v = obj[key];
+            const v = (Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
             // Match JSON.stringify: object members whose value is undefined, a
             // function, or a symbol are omitted entirely.
             if (v === undefined || typeof v === 'function' || typeof v === 'symbol') {
@@ -136,7 +136,7 @@ export function sortDeep(value: unknown): unknown {
         const obj = value as Record<string, unknown>;
         const sorted: Record<string, unknown> = {};
         for (const key of Object.keys(obj).sort()) {
-            sorted[key] = sortDeep(obj[key]);
+            sorted[key] = sortDeep((Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined));
         }
         return sorted;
     }

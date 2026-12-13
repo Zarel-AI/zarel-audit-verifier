@@ -38,13 +38,13 @@ function makeKey(): { trust: TrustKey; sign: (m: Uint8Array) => string } {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
     const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(ED25519_SPKI_PREFIX_LEN);
     return {
-        trust: { kid: 'k_test', publicKeyB64: Buffer.from(raw).toString('base64url') },
+        trust: { kid: 'k_test', publicKeyB64: Buffer.from(raw).toString('base64url'), purpose: 'checkpoint' },
         sign: (m) => Buffer.from(cryptoSign(null, m, privateKey)).toString('base64url'),
     };
 }
 
 function content(seq: number): ChainedEventContent {
-    return { tenant_name: 'demo_tenant', instance_id: '11111111-1111-1111-1111-111111111111', field_name: 'status', from_state: `s${seq - 1}`, to_state: `s${seq}`, actor: 'alice', actor_role: 'owner', payload: { step: seq }, policy_version: 'v1', rule_evaluations: null };
+    return { tenant_name: 'demo-tenant', instance_id: '11111111-1111-1111-1111-111111111111', field_name: 'status', from_state: `s${seq - 1}`, to_state: `s${seq}`, actor: 'alice', actor_role: 'owner', payload: { step: seq }, policy_version: 'v1' };
 }
 function buildChain(n: number): VerifierEventRow[] {
     const rows: VerifierEventRow[] = [];
@@ -60,7 +60,7 @@ function buildChain(n: number): VerifierEventRow[] {
 
 function signTerminal(key: ReturnType<typeof makeKey>, headHash: Uint8Array, seq: number, kind: TerminalDescriptor['kind']): VerifierCheckpoint {
     const signable: CheckpointSignable = {
-        tenant_name: 'demo_tenant', log_name: 'state_machine', seq,
+        tenant_name: 'demo-tenant', log_name: 'state_machine', seq,
         head_hash_b64: Buffer.from(headHash).toString('base64url'), prev_checkpoint_hash_b64: null,
         window_id: 'seal:state_machine', signed_at: '2026-07-10T12:00:00.000Z', kid: key.trust.kid,
         schema_version: CHECKPOINT_SCHEMA_VERSION_SEAL, terminal: { kind },
@@ -75,27 +75,27 @@ function signTerminal(key: ReturnType<typeof makeKey>, headHash: Uint8Array, seq
 
 describe('terminal-seal golden vectors', () => {
     const base: CheckpointSignable = {
-        tenant_name: 'demo_tenant', log_name: 'state_machine', seq: 7, head_hash_b64: 'aGVhZA',
+        tenant_name: 'demo-tenant', log_name: 'state_machine', seq: 7, head_hash_b64: 'aGVhZA',
         prev_checkpoint_hash_b64: null, window_id: '2026071012', signed_at: '2026-07-10T12:00:00.000Z', kid: 'k_test',
     };
 
     it('V1 (periodic) message is byte-identical to the original checkpoint format', () => {
         expect(dec.decode(buildCheckpointMessage(base))).toBe(
-            '{"head_hash_b64":"aGVhZA","kid":"k_test","log_name":"state_machine","prev_checkpoint_hash_b64":null,"seq":7,"signed_at":"2026-07-10T12:00:00.000Z","tenant_name":"demo_tenant","window_id":"2026071012"}',
+            '{"head_hash_b64":"aGVhZA","kid":"k_test","log_name":"state_machine","prev_checkpoint_hash_b64":null,"seq":7,"signed_at":"2026-07-10T12:00:00.000Z","tenant_name":"demo-tenant","window_id":"2026071012"}',
         );
     });
 
     it('terminal (V2 sealed) message is frozen', () => {
         const terminal: CheckpointSignable = { ...base, window_id: 'seal:state_machine', schema_version: 2, terminal: { kind: 'sealed' } };
         expect(dec.decode(buildCheckpointMessage(terminal))).toBe(
-            '{"head_hash_b64":"aGVhZA","kid":"k_test","log_name":"state_machine","prev_checkpoint_hash_b64":null,"schema_version":2,"seq":7,"signed_at":"2026-07-10T12:00:00.000Z","tenant_name":"demo_tenant","terminal":{"kind":"sealed"},"window_id":"seal:state_machine"}',
+            '{"head_hash_b64":"aGVhZA","kid":"k_test","log_name":"state_machine","prev_checkpoint_hash_b64":null,"schema_version":2,"seq":7,"signed_at":"2026-07-10T12:00:00.000Z","tenant_name":"demo-tenant","terminal":{"kind":"sealed"},"window_id":"seal:state_machine"}',
         );
     });
 
     it('empty-chain (V2) message is frozen (seq 0 / GENESIS)', () => {
-        const empty: CheckpointSignable = { tenant_name: 'demo_tenant', log_name: 'flows', seq: 0, head_hash_b64: GENESIS_B64, prev_checkpoint_hash_b64: null, window_id: 'seal:flows', signed_at: '2026-07-10T12:00:00.000Z', kid: 'k_test', schema_version: 2, terminal: { kind: 'empty_chain' } };
+        const empty: CheckpointSignable = { tenant_name: 'demo-tenant', log_name: 'flows', seq: 0, head_hash_b64: GENESIS_B64, prev_checkpoint_hash_b64: null, window_id: 'seal:flows', signed_at: '2026-07-10T12:00:00.000Z', kid: 'k_test', schema_version: 2, terminal: { kind: 'empty_chain' } };
         expect(dec.decode(buildCheckpointMessage(empty))).toBe(
-            `{"head_hash_b64":"${GENESIS_B64}","kid":"k_test","log_name":"flows","prev_checkpoint_hash_b64":null,"schema_version":2,"seq":0,"signed_at":"2026-07-10T12:00:00.000Z","tenant_name":"demo_tenant","terminal":{"kind":"empty_chain"},"window_id":"seal:flows"}`,
+            `{"head_hash_b64":"${GENESIS_B64}","kid":"k_test","log_name":"flows","prev_checkpoint_hash_b64":null,"schema_version":2,"seq":0,"signed_at":"2026-07-10T12:00:00.000Z","tenant_name":"demo-tenant","terminal":{"kind":"empty_chain"},"window_id":"seal:flows"}`,
         );
     });
 });
@@ -122,12 +122,12 @@ describe('verifyChain dual-version terminal dispatch', () => {
         const key = makeKey();
         const events = buildChain(2);
         const signable: CheckpointSignable = {
-            tenant_name: 'demo_tenant', log_name: 'state_machine', seq: 2,
+            tenant_name: 'demo-tenant', log_name: 'state_machine', seq: 2,
             head_hash_b64: Buffer.from(events[1]!.eventHash).toString('base64url'), prev_checkpoint_hash_b64: null,
             window_id: '2026071012', signed_at: '2026-07-10T12:00:00.000Z', kid: key.trust.kid,
         };
         const cp: VerifierCheckpoint = {
-            tenantName: 'demo_tenant', logName: 'state_machine', seq: 2, headHash: events[1]!.eventHash,
+            tenantName: 'demo-tenant', logName: 'state_machine', seq: 2, headHash: events[1]!.eventHash,
             prevCheckpointHash: null, checkpointHash: checkpointHash(signable), windowId: signable.window_id,
             kid: key.trust.kid, signatureB64: key.sign(buildCheckpointMessage(signable)), signedAt: signable.signed_at,
         };

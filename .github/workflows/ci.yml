@@ -29,6 +29,8 @@ jobs:
             list: ${{ steps.list.outputs.list }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
             - id: list
               run: echo "list=$(ls -d packages/*/ | xargs -n1 basename | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
 
@@ -40,16 +42,20 @@ jobs:
             fail-fast: false
             matrix:
                 package: ${{ fromJSON(needs.packages.outputs.list) }}
-                node: [18, 20, 22]
+                # Every public package declares `engines.node` `>=22.12.0`, and the install below is
+                # `--engine-strict`, so a package whose floor a listed Node does not meet fails here.
+                node: [22, 24]
         defaults:
             run:
                 working-directory: packages/${{ matrix.package }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
             - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
               with:
                   node-version: ${{ matrix.node }}
-            - run: npm install --no-audit --no-fund
+            - run: npm install --no-audit --no-fund --engine-strict
             - run: npm test
             - name: Type-check the tests too
               run: if [ -f tsconfig.test.json ]; then npx tsc -p tsconfig.test.json; fi
@@ -64,6 +70,9 @@ jobs:
             id-token: write # npm trusted publishing and provenance
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  # The tag step below reads and pushes tags on `origin` with this token.
+                  persist-credentials: true
             - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
               with:
                   node-version: 24
