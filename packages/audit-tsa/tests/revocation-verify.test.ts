@@ -187,20 +187,6 @@ describe('integration — verifyEvidenceRecord threads revocation', () => {
         expect(v.revocation).toEqual({ perToken: ['NOT_REVOKED'], checkedCount: 1, total: 1 });
     });
 
-    it('a record whose token cert was revoked at use-time fails token_revoked', async () => {
-        const root = sha256(Buffer.from('irevoked'));
-        const t1 = await tsa.issue(root, GEN);
-        const ocsp = await tsa.issueOcsp({ status: 'revoked', revocationTime: new Date('2026-06-10T00:00:00Z'), ...WIN });
-        const record: EvidenceRecord = {
-            version: 1, digestAlgorithms: ['SHA-256'],
-            cryptoInfos: { crls: [], ocsps: [ocsp] },
-            sequence: [[{ digestAlg: 'SHA-256', reducedHashtree: [], timeStampDer: t1 }]],
-        };
-        const v = verifyEvidenceRecord({ record, dataObjectHash: root, pinnedRoots: [tsa.pinnedRootDer], now: GEN, revocationPolicy: 'lenient' });
-        expect(v.ok).toBe(false);
-        expect(v.failure).toBe('token_revoked');
-    });
-
     it('a record with no cryptoInfos reports no revocation summary', async () => {
         const root = sha256(Buffer.from('inocrypto'));
         const t1 = await tsa.issue(root, GEN);

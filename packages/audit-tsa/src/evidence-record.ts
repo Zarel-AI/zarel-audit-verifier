@@ -125,7 +125,7 @@ function oidOf(el: asn1js.BaseBlock): string {
 }
 
 function algFromOid(oid: string): ErsHashAlg {
-    const alg = OID_TO_ALG[oid];
+    const alg = (Object.prototype.hasOwnProperty.call(OID_TO_ALG, oid) ? OID_TO_ALG[oid] : undefined);
     if (!alg) {
         throw new Error(`decodeEvidenceRecord: unsupported digest algorithm OID ${oid}`);
     }

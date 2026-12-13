@@ -27,14 +27,14 @@ function makeKey(): { trust: TrustKey; sign: (m: Uint8Array) => string } {
     const { publicKey, privateKey } = generateKeyPairSync('ed25519');
     const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(ED25519_SPKI_PREFIX_LEN);
     return {
-        trust: { kid: 'k_test', publicKeyB64: Buffer.from(raw).toString('base64url') },
+        trust: { kid: 'k_test', publicKeyB64: Buffer.from(raw).toString('base64url'), purpose: 'checkpoint' },
         sign: (m) => Buffer.from(cryptoSign(null, m, privateKey)).toString('base64url'),
     };
 }
 
 function content(seq: number): ChainedEventContent {
     return {
-        tenant_name: 'demo_tenant',
+        tenant_name: 'demo-tenant',
         instance_id: '11111111-1111-1111-1111-111111111111',
         field_name: 'status',
         from_state: `s${seq - 1}`,
@@ -43,7 +43,6 @@ function content(seq: number): ChainedEventContent {
         actor_role: 'owner',
         payload: { step: seq },
         policy_version: 'v1',
-        rule_evaluations: null,
     };
 }
 
@@ -68,7 +67,7 @@ function signCheckpoint(
 ): VerifierCheckpoint {
     const head = events.find((e) => e.seq === seq)!.eventHash;
     const signable: CheckpointSignable = {
-        tenant_name: 'demo_tenant',
+        tenant_name: 'demo-tenant',
         log_name: 'state_machine',
         seq,
         head_hash_b64: Buffer.from(head).toString('base64url'),
@@ -100,7 +99,8 @@ describe('verifyChain', () => {
         const cp = signCheckpoint(key, events, 5, null);
         const v = verifyChain({ events, checkpoints: [cp], keys: [key.trust] });
         expect(v.ok).toBe(true);
-        expect(v.coveredRange).toEqual({ from: 1, to: 5 });
+        expect(v.attestedRange).toEqual({ from: 1, to: 5 });
+        expect(v.unattestedTail).toBeNull();
         expect(v.checkpointsVerified).toBe(1);
         expect(v.failures).toEqual([]);
     });
@@ -191,7 +191,7 @@ describe('verifyChain', () => {
         // forge a checkpoint whose signed head_hash does not match the recomputed head
         const wrongHead = GENESIS;
         const signable: CheckpointSignable = {
-            tenant_name: 'demo_tenant',
+            tenant_name: 'demo-tenant',
             log_name: 'state_machine',
             seq: 5,
             head_hash_b64: Buffer.from(wrongHead).toString('base64url'),
@@ -211,13 +211,70 @@ describe('verifyChain', () => {
         expect(v.failures.some((f) => f.seq === 5 && f.reason === 'checkpoint_anchor_mismatch')).toBe(true);
     });
 
-    it('treats events after the last checkpoint as valid-but-unattested (not a failure)', () => {
+    it('reports events after the last checkpoint as an unattested tail, never inside the attested range', () => {
         const key = makeKey();
         const events = buildChain(5);
         const cp = signCheckpoint(key, events, 3, null);
         const v = verifyChain({ events, checkpoints: [cp], keys: [key.trust] });
         expect(v.ok).toBe(true);
-        expect(v.coveredRange).toEqual({ from: 1, to: 5 });
+        expect(v.attestedRange).toEqual({ from: 1, to: 3 });
+        expect(v.unattestedTail).toEqual({ from: 4, to: 5 });
+    });
+
+    it('a tail rewritten past the last checkpoint stays outside what is attested', () => {
+        const key = makeKey();
+        const events = buildChain(5);
+        const cp = signCheckpoint(key, events, 3, null);
+        // Rewrite events 4 and 5 whole, recomputing their hashes: nothing signs them.
+        const forged = [...events.slice(0, 3)];
+        let prev = events[2]!.eventHash;
+        for (const seq of [4, 5]) {
+            const c = { ...content(seq), to_state: 'rewritten' };
+            const eventHash = chainHash({ content: c, prevHash: prev, seq });
+            forged.push({ seq, prevHash: prev, eventHash, content: c, deletedAt: null });
+            prev = eventHash;
+        }
+        const v = verifyChain({ events: forged, checkpoints: [cp], keys: [key.trust] });
+        expect(v.attestedRange).toEqual({ from: 1, to: 3 });
+        expect(v.unattestedTail).toEqual({ from: 4, to: 5 });
+    });
+
+    it('a checkpoint whose anchor fails attests nothing', () => {
+        const key = makeKey();
+        const events = buildChain(5);
+        const cp = signCheckpoint(key, events, 5, null);
+        const v = verifyChain({ events: events.slice(0, 4), checkpoints: [cp], keys: [key.trust] });
+        expect(v.attestedRange).toBeNull();
+        expect(v.unattestedTail).toEqual({ from: 1, to: 4 });
+    });
+
+    it('a chain whose checkpoints sign another tenant or another log than expected does not verify', () => {
+        const key = makeKey();
+        const events = buildChain(3);
+        const cp = signCheckpoint(key, events, 3, null);
+        expect(verifyChain({ events, checkpoints: [cp], keys: [key.trust], expected: { tenantName: 'demo-tenant', logName: 'state_machine' } }).ok).toBe(true);
+        const otherTenant = verifyChain({ events, checkpoints: [cp], keys: [key.trust], expected: { tenantName: 'acme', logName: 'state_machine' } });
+        expect(otherTenant.failures).toEqual([
+            { seq: 3, reason: 'tenant_mismatch' },
+            { seq: 1, reason: 'tenant_mismatch' }, { seq: 2, reason: 'tenant_mismatch' }, { seq: 3, reason: 'tenant_mismatch' },
+        ]);
+        const otherLog = verifyChain({ events, checkpoints: [cp], keys: [key.trust], expected: { tenantName: 'demo-tenant', logName: 'publications' } });
+        expect(otherLog.failures).toEqual([{ seq: 3, reason: 'log_mismatch' }]);
+        // And a checkpoint the verdict rejects attests nothing, though its signature and anchor verify.
+        expect([otherTenant.attestedRange, otherLog.attestedRange]).toEqual([null, null]);
+    });
+
+    it('refuses an event of another tenant than the checkpoint signs, at its seq', () => {
+        const key = makeKey();
+        const events = buildChain(3);
+        // Event 4 names another tenant; its hashes are consistent, and the checkpoint signs it.
+        const c = { ...content(4), tenant_name: 'other-tenant' };
+        const eventHash = chainHash({ content: c, prevHash: events[2]!.eventHash, seq: 4 });
+        events.push({ seq: 4, prevHash: events[2]!.eventHash, eventHash, content: c, deletedAt: null });
+        const cp = signCheckpoint(key, events, 4, null);
+        const v = verifyChain({ events, checkpoints: [cp], keys: [key.trust] });
+        expect(v.ok).toBe(false);
+        expect(v.failures).toEqual([{ seq: 4, reason: 'tenant_mismatch' }]);
     });
 
     it('rejects a self-consistent but UNATTESTED chain — no verified checkpoint is not ok', () => {
@@ -260,7 +317,7 @@ describe('verifyChain', () => {
         // verifyChain must re-sort by (seq, signed_at) and still verify GREEN.
         const cpA = signCheckpoint(key, events, 3, null);
         const signableB: CheckpointSignable = {
-            tenant_name: 'demo_tenant',
+            tenant_name: 'demo-tenant',
             log_name: 'state_machine',
             seq: 3,
             head_hash_b64: Buffer.from(events[2].eventHash).toString('base64url'),
@@ -270,7 +327,7 @@ describe('verifyChain', () => {
             kid: key.trust.kid,
         };
         const cpB: VerifierCheckpoint = {
-            tenantName: 'demo_tenant',
+            tenantName: 'demo-tenant',
             logName: 'state_machine',
             seq: 3,
             headHash: events[2].eventHash,
@@ -396,5 +453,50 @@ describe('verifyChain — kid validity window', () => {
         // window reason).
         const v = verifyWithUnparseableSignedAt({});
         expect(v.failures.every((f) => f.reason !== 'kid_revoked' && f.reason !== 'kid_expired' && f.reason !== 'kid_not_yet_valid')).toBe(true);
+    });
+});
+
+// A checkpoint verifies only against a key DECLARED to be a checkpoint key. The deployment signs
+// bundle manifests with a second key, held by a process that can also write the chains; a
+// signature by that key over a checkpoint message is cryptographically valid and must still be
+// refused, or the process that can rewrite a chain could attest its own rewrite.
+describe('verifyChain — trust key purpose', () => {
+    function verifyWithPurpose(purpose: string | null | undefined, extra: TrustKey[] = []): ReturnType<typeof verifyChain> {
+        const key = makeKey();
+        const events = buildChain(3);
+        const cp = signCheckpoint(key, events, 3, null);
+        return verifyChain({ events, checkpoints: [cp], keys: [{ ...key.trust, purpose }, ...extra] });
+    }
+
+    it('GREEN control: the same signature under a checkpoint-purpose key verifies', () => {
+        const v = verifyWithPurpose('checkpoint');
+        expect(v.ok).toBe(true);
+        expect(v.checkpointsVerified).toBe(1);
+    });
+
+    it('a checkpoint signed by a BUNDLE key is refused (kid_wrong_purpose), signature notwithstanding', () => {
+        const v = verifyWithPurpose('bundle');
+        expect(v.ok).toBe(false);
+        expect(v.checkpointsVerified).toBe(0);
+        expect(v.failures).toContainEqual({ seq: 3, reason: 'kid_wrong_purpose' });
+    });
+
+    it.each([[undefined], [null], ['']])('a key declaring no purpose (%p) is refused, not trusted for anything', (purpose) => {
+        const v = verifyWithPurpose(purpose);
+        expect(v.ok).toBe(false);
+        expect(v.failures).toContainEqual({ seq: 3, reason: 'kid_wrong_purpose' });
+    });
+
+    it('one kid published under BOTH purposes is refused whichever entry comes first', () => {
+        const key = makeKey();
+        const events = buildChain(3);
+        const cp = signCheckpoint(key, events, 3, null);
+        for (const keys of [
+            [{ ...key.trust, purpose: 'checkpoint' }, { ...key.trust, purpose: 'bundle' }],
+            [{ ...key.trust, purpose: 'bundle' }, { ...key.trust, purpose: 'checkpoint' }],
+        ]) {
+            const v = verifyChain({ events, checkpoints: [cp], keys });
+            expect(v.failures).toContainEqual({ seq: 3, reason: 'kid_wrong_purpose' });
+        }
     });
 });
