@@ -22,7 +22,7 @@ import {
 } from '../src/index.js';
 
 const content = (seq: number): ChainedEventContent => ({
-    tenant_name: 'demo_tenant',
+    tenant_name: 'demo-tenant',
     instance_id: '11111111-1111-1111-1111-111111111111',
     field_name: 'status',
     from_state: `s${seq - 1}`,
@@ -31,7 +31,6 @@ const content = (seq: number): ChainedEventContent => ({
     actor_role: 'owner',
     payload: { step: seq },
     policy_version: 'v1',
-    rule_evaluations: null,
 });
 
 describe('libsodium signer ↔ node:crypto verifier parity', () => {
@@ -52,7 +51,7 @@ describe('libsodium signer ↔ node:crypto verifier parity', () => {
         }
 
         const signable: CheckpointSignable = {
-            tenant_name: 'demo_tenant',
+            tenant_name: 'demo-tenant',
             log_name: 'state_machine',
             seq: 3,
             head_hash_b64: Buffer.from(events[2].eventHash).toString('base64url'),
@@ -81,7 +80,7 @@ describe('libsodium signer ↔ node:crypto verifier parity', () => {
         const v = verifyChain({
             events,
             checkpoints: [cp],
-            keys: [{ kid: 'k_libsodium', publicKeyB64 }],
+            keys: [{ kid: 'k_libsodium', publicKeyB64, purpose: 'checkpoint' }],
         });
         expect(v.ok).toBe(true);
         expect(v.checkpointsVerified).toBe(1);

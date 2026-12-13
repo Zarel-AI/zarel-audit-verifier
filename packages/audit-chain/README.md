@@ -38,7 +38,7 @@ import { verifyChain, type TrustKey } from '@zarel-ai/audit-chain';
 
 // Trust keys fetched out-of-band — NOT from the evidence bundle.
 const keys: TrustKey[] = [
-    { kid: 'deploy-2026', publicKeyB64: '<base64url raw 32-byte Ed25519 key>' },
+    { kid: 'deploy-2026', publicKeyB64: '<base64url raw 32-byte Ed25519 key>', purpose: 'checkpoint' },
 ];
 
 const verdict = verifyChain({
@@ -49,9 +49,14 @@ const verdict = verifyChain({
 
 if (verdict.ok) {
     console.log(
-        `✓ chain intact for seq ${verdict.coveredRange?.from}..${verdict.coveredRange?.to}`,
+        `✓ attested seq ${verdict.attestedRange?.from}..${verdict.attestedRange?.to}`,
         `(${verdict.checkpointsVerified} checkpoints, signed by ${verdict.keyKid})`,
     );
+    if (verdict.unattestedTail) {
+        // Hash-consistent, but no signature covers it: a truncated or rewritten tail
+        // would look exactly the same.
+        console.log(`  seq ${verdict.unattestedTail.from}..${verdict.unattestedTail.to} is not attested`);
+    }
 } else {
     for (const f of verdict.failures) {
         console.error(`✗ seq ${f.seq}: ${f.reason}`);
@@ -63,10 +68,21 @@ if (verdict.ok) {
 A failure `reason` is one of `event_hash_mismatch`, `prev_hash_mismatch`,
 `seq_gap`, `seq_duplicate`, `soft_deleted_event`, `checkpoint_chain_broken`,
 `checkpoint_signature_invalid`, `checkpoint_anchor_mismatch`, `unknown_kid`,
-`kid_not_yet_valid`, `kid_expired`, `kid_revoked`, or `no_verified_checkpoint` —
-each names exactly what broke. `no_verified_checkpoint` is reported at `seq: -1`:
+`kid_not_yet_valid`, `kid_expired`, `kid_revoked`, `kid_wrong_purpose`,
+`tenant_mismatch` (an event or a checkpoint of another tenant than the expected
+one, or else than the first checkpoint signs), `log_mismatch` (a checkpoint of
+another log than the expected one), or `no_verified_checkpoint` — each names
+exactly what broke. Pass `expected: { tenantName, logName }` whenever you know
+whose chain the bundle claims to be: a chain consistent in itself but of
+another tenant then does not verify. `no_verified_checkpoint` is reported at `seq: -1`:
 a chain with no signature-verified checkpoint is self-consistent at best, never
 authentic, so it never verifies.
+
+A trust key attests a checkpoint only when its `purpose` is `checkpoint`. The
+published manifest declares one purpose per key (`checkpoint` or `bundle`), and a key
+of the other purpose, or of none, fails with `kid_wrong_purpose` however valid its
+signature: the key that signs bundle manifests is held by a process that can also
+write the chains, so it must never be able to attest one.
 
 ## Beyond the chain
 

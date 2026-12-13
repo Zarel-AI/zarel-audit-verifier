@@ -24,7 +24,16 @@ export interface TrustKey {
     readonly validFrom?: string | null; // inclusive lower bound: signed_at >= validFrom
     readonly validUntil?: string | null; // exclusive upper bound: signed_at < validUntil
     readonly revokedAt?: string | null; // exclusive cutoff: signed_at < revokedAt
+    // What the key may attest. A checkpoint verifies ONLY against a key whose purpose is
+    // `checkpoint`; a key of any other purpose — or of none — is refused with
+    // `kid_wrong_purpose`. The deployment signs bundle manifests with a SEPARATE key held by
+    // a process that can also write the chains, so a key that is not declared a checkpoint key
+    // must never be able to attest one.
+    readonly purpose?: string | null;
 }
+
+/** The purpose a trust key must declare to attest a checkpoint. */
+export const CHECKPOINT_KEY_PURPOSE = 'checkpoint';
 
 export interface VerifierEventRow {
     readonly seq: number;
@@ -62,14 +71,37 @@ export type VerifyFailureReason =
     | 'checkpoint_signature_invalid'
     | 'checkpoint_anchor_mismatch'
     | 'no_verified_checkpoint'
+    | 'tenant_mismatch'
+    | 'log_mismatch'
     | 'unknown_kid'
     | 'kid_not_yet_valid'
     | 'kid_expired'
-    | 'kid_revoked';
+    | 'kid_revoked'
+    | 'kid_wrong_purpose';
+
+/** Why a checkpoint's key cannot attest it — the subset `checkpointKeyFailure` answers. */
+export type CheckpointKeyFailure = Extract<VerifyFailureReason,
+    'unknown_kid' | 'kid_wrong_purpose' | 'kid_not_yet_valid' | 'kid_expired' | 'kid_revoked'>;
+
+/** An inclusive range of chain positions. */
+export interface SeqRange {
+    readonly from: number;
+    readonly to: number;
+}
 
 export interface Verdict {
     readonly ok: boolean;
-    readonly coveredRange: { from: number; to: number } | null;
+    /**
+     * The events a signature attests: from the first event supplied to the highest checkpoint whose
+     * signature AND anchor verified. Null when no such checkpoint anchors an event.
+     */
+    readonly attestedRange: SeqRange | null;
+    /**
+     * The events after {@link attestedRange} (all of them when it is null): hash-consistent with
+     * the rest, and attested by no signature. A truncated or rewritten tail is undetectable here,
+     * so it is never reported as attested.
+     */
+    readonly unattestedTail: SeqRange | null;
     readonly checkpointsVerified: number;
     readonly keyKid: string | null;
     readonly failures: ReadonlyArray<{ seq: number; reason: VerifyFailureReason }>;
@@ -114,7 +146,7 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
  * operator misconfiguration (to be caught when the trust keys are published),
  * not an attack surface; the other edges still apply.
  */
-function keyWindowFailure(key: TrustKey, signedAt: string): VerifyFailureReason | null {
+function keyWindowFailure(key: TrustKey, signedAt: string): CheckpointKeyFailure | null {
     const hasBound = key.validFrom != null || key.validUntil != null || key.revokedAt != null;
     const at = Date.parse(signedAt);
     if (Number.isNaN(at)) {
@@ -180,7 +212,7 @@ export function verifyEd25519Raw(message: Uint8Array, publicKeyRaw: Uint8Array, 
     }
 }
 
-function toSignable(cp: VerifierCheckpoint): CheckpointSignable {
+export function toSignable(cp: VerifierCheckpoint): CheckpointSignable {
     // Reproduce the EXACT signed message. V1 checkpoints (no schemaVersion) omit
     // schema_version + terminal so `canonicalJson` drops them → the shipped bytes.
     // V2 (terminal) checkpoints re-include them so the signature reproduces and
@@ -202,18 +234,82 @@ function toSignable(cp: VerifierCheckpoint): CheckpointSignable {
 }
 
 /**
+ * The trust keys by `kid`. A kid published twice resolves to its entry with a DIFFERENT purpose if
+ * there is one, so one key listed under both purposes cannot attest a checkpoint by being read
+ * first.
+ */
+export function indexTrustKeys(keys: ReadonlyArray<TrustKey>, purpose: string = CHECKPOINT_KEY_PURPOSE): ReadonlyMap<string, TrustKey> {
+    const keyByKid = new Map<string, TrustKey>();
+    for (const k of keys) {
+        const seen = keyByKid.get(k.kid);
+        if (seen === undefined || seen.purpose === purpose) {
+            keyByKid.set(k.kid, k);
+        }
+    }
+    return keyByKid;
+}
+
+/**
+ * Why `cp`'s key cannot attest it, or null when it can: the kid is published, it is a checkpoint
+ * key, and `cp` was signed inside its window. Purpose before window and signature: a key that is
+ * not a checkpoint key cannot attest a checkpoint however valid its signature is — the bundle key
+ * is held by a process that can also write the chain it would be attesting. One clear reason per
+ * checkpoint; the caller skips the signature and link checks on a non-null answer.
+ */
+export function checkpointKeyFailure(cp: VerifierCheckpoint, keyByKid: ReadonlyMap<string, TrustKey>, purpose: string = CHECKPOINT_KEY_PURPOSE): CheckpointKeyFailure | null {
+    const key = keyByKid.get(cp.kid);
+    if (!key) {
+        return 'unknown_kid';
+    }
+    if (key.purpose !== purpose) {
+        return 'kid_wrong_purpose';
+    }
+    return keyWindowFailure(key, cp.signedAt);
+}
+
+/** `cp`'s Ed25519 signature over its signed fields, under its kid. Ask `checkpointKeyFailure` first. */
+export function checkpointSignatureVerifies(cp: VerifierCheckpoint, keyByKid: ReadonlyMap<string, TrustKey>): boolean {
+    const key = keyByKid.get(cp.kid);
+    return key !== undefined && verifyEd25519Raw(
+        buildCheckpointMessage(toSignable(cp)),
+        Buffer.from(key.publicKeyB64, 'base64url'),
+        cp.signatureB64,
+    );
+}
+
+/**
  * Recompute the chain over the supplied segment + checkpoints and validate it
  * against the trust keys. Reports each anomaly at the exact `seq`. Events after
- * the last checkpoint are valid-but-unattested (reflected in `coveredRange`,
- * not a failure).
+ * the last anchored checkpoint are hash-consistent but unattested: not a failure,
+ * and reported apart (`unattestedTail`), never inside `attestedRange`.
  */
 export function verifyChain(input: {
     events: ReadonlyArray<VerifierEventRow>;
     checkpoints: ReadonlyArray<VerifierCheckpoint>;
     keys: ReadonlyArray<TrustKey>;
+    /**
+     * Whose chain this must be, when the caller knows: a bundle's signed manifest names its tenant
+     * and its log. Every checkpoint and every event is then held to it, so a chain that is
+     * internally consistent but belongs to another tenant or another log does not verify. Absent,
+     * the first checkpoint's tenant is the one every other must share.
+     */
+    expected?: { readonly tenantName: string; readonly logName: string };
+    /**
+     * The purpose a key must declare to attest these checkpoints; `checkpoint` when absent. The deployment's
+     * `custody` chain is signed by a seat of its own, with a key of its own purpose (ADR-0154 D3): a tenant
+     * signer's key then attests none of it, and the custody key attests none of a tenant's.
+     */
+    keyPurpose?: string;
+    /**
+     * The events and checkpoints are one SEGMENT of a longer chain, not its start (the custody chain's slice
+     * a tenant's bundle carries, ADR-0154): the first checkpoint supplied is not required to be the chain's
+     * first. Every other link, and every anchor, is checked as for a whole chain.
+     */
+    segment?: boolean;
 }): Verdict {
     const failures: { seq: number; reason: VerifyFailureReason }[] = [];
-    const keyByKid = new Map(input.keys.map((k) => [k.kid, k]));
+    const keyPurpose = input.keyPurpose ?? CHECKPOINT_KEY_PURPOSE;
+    const keyByKid = indexTrustKeys(input.keys, keyPurpose);
 
     // 1. Sort events by seq (verifier is order-tolerant on input). Checkpoints
     // sort by (seq, signed_at): a heartbeat checkpoint (one signed for a window in
@@ -230,31 +326,21 @@ export function verifyChain(input: {
     // Checkpoints whose Ed25519 signature verified — the terminal descriptor is
     // trusted (offline-provable) ONLY for one of these (it is signature-covered).
     const sigVerified = new Set<VerifierCheckpoint>();
+    // Checkpoints the verdict rejects for what they claim, though their signature verified: a broken
+    // link, or another tenant's or log's. None of them attests anything.
+    const rejected = new Set<VerifierCheckpoint>();
 
     // 2. Verify each checkpoint signature + 3. the checkpoint-chain links.
     let prevCheckpointHash: Uint8Array | null = null;
     let firstCheckpoint = true;
     for (const cp of checkpoints) {
         keyKid = cp.kid;
-        const key = keyByKid.get(cp.kid);
-        if (!key) {
-            failures.push({ seq: cp.seq, reason: 'unknown_kid' });
+        const keyReason = checkpointKeyFailure(cp, keyByKid, keyPurpose);
+        if (keyReason !== null) {
+            failures.push({ seq: cp.seq, reason: keyReason });
             continue;
         }
-        // Validity-window enforcement: a checkpoint signed outside the
-        // resolved key's window is rejected with the precise reason, mirroring
-        // the unknown_kid path (skip signature + link checks; one clear reason).
-        const windowReason = keyWindowFailure(key, cp.signedAt);
-        if (windowReason) {
-            failures.push({ seq: cp.seq, reason: windowReason });
-            continue;
-        }
-        const sigOk = verifyEd25519Raw(
-            buildCheckpointMessage(toSignable(cp)),
-            Buffer.from(key.publicKeyB64, 'base64url'),
-            cp.signatureB64,
-        );
-        if (!sigOk) {
+        if (!checkpointSignatureVerifies(cp, keyByKid)) {
             failures.push({ seq: cp.seq, reason: 'checkpoint_signature_invalid' });
         } else {
             checkpointsVerified += 1;
@@ -264,12 +350,14 @@ export function verifyChain(input: {
         // checkpoint-chain link: each prev_checkpoint_hash must equal the prior checkpoint's hash.
         const expectedPrev = firstCheckpoint ? null : prevCheckpointHash;
         const linkOk =
+            (firstCheckpoint && input.segment === true) ||
             (expectedPrev === null && cp.prevCheckpointHash === null) ||
             (expectedPrev !== null &&
                 cp.prevCheckpointHash !== null &&
                 bytesEqual(expectedPrev, cp.prevCheckpointHash));
         if (!linkOk) {
             failures.push({ seq: cp.seq, reason: 'checkpoint_chain_broken' });
+            rejected.add(cp);
         }
         // Link forward on the RECOMPUTED hash of the signed fields — never the
         // caller-supplied `cp.checkpointHash`, which is not a signed field and so
@@ -344,7 +432,31 @@ export function verifyChain(input: {
         }
     }
 
-    // 6. Attestation gate: the Ed25519 checkpoint signatures are the ONLY
+    // 6. One tenant and one log. A checkpoint signs both, so the expected ones — or else the first
+    // checkpoint's tenant — name whose chain this is; an event or a checkpoint naming another is
+    // not part of it, whatever its hashes say.
+    const tenant = input.expected?.tenantName ?? checkpoints[0]?.tenantName;
+    if (input.expected !== undefined) {
+        for (const cp of checkpoints) {
+            if (cp.logName !== input.expected.logName) {
+                failures.push({ seq: cp.seq, reason: 'log_mismatch' });
+                rejected.add(cp);
+            }
+        }
+    }
+    if (tenant !== undefined) {
+        for (const cp of checkpoints) {
+            if (cp.tenantName !== tenant) {
+                failures.push({ seq: cp.seq, reason: 'tenant_mismatch' });
+                rejected.add(cp);
+            }
+        }
+        for (const ev of events) {
+            if (ev.content.tenant_name !== tenant) failures.push({ seq: ev.seq, reason: 'tenant_mismatch' });
+        }
+    }
+
+    // 7. Attestation gate: the Ed25519 checkpoint signatures are the ONLY
     // cryptographic anchor. With zero verified checkpoints the verifier has proven
     // self-consistency, not authenticity — a forged fresh chain (every eventHash
     // recomputed) or an empty input would otherwise pass. `ok` requires at least
@@ -353,12 +465,27 @@ export function verifyChain(input: {
         failures.push({ seq: -1, reason: 'no_verified_checkpoint' });
     }
 
-    const coveredRange =
-        events.length > 0 ? { from: events[0].seq, to: events[events.length - 1].seq } : null;
+    // 8. What a signature attests, and the tail none does. Only a checkpoint whose signature AND
+    // anchor verified attests the events up to its seq, unless the verdict rejects it for what it
+    // claims; an empty-chain seal anchors no event.
+    let attestedTo: number | null = null;
+    for (const cp of checkpoints) {
+        if (sigVerified.has(cp) && anchorVerified.has(cp) && !rejected.has(cp) && headBySeq.has(cp.seq)) {
+            attestedTo = attestedTo === null ? cp.seq : Math.max(attestedTo, cp.seq);
+        }
+    }
+    const first = events[0]?.seq;
+    const last = events[events.length - 1]?.seq;
+    const attestedRange = first !== undefined && attestedTo !== null ? { from: first, to: attestedTo } : null;
+    const unattestedFrom = attestedTo === null ? first : attestedTo + 1;
+    const unattestedTail = unattestedFrom !== undefined && last !== undefined && unattestedFrom <= last
+        ? { from: unattestedFrom, to: last }
+        : null;
 
     return {
         ok: failures.length === 0,
-        coveredRange,
+        attestedRange,
+        unattestedTail,
         checkpointsVerified,
         keyKid,
         failures,

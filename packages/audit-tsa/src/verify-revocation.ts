@@ -136,7 +136,7 @@ function checkOcsp(
     // merged window cryptoInfos holds them all) is skipped in O(1) each, not O(sig).
     let matched: SingleResponse | null = null;
     for (const single of basic.tbsResponseData.responses) {
-        const cidHash = DIGEST_OID_TO_HASH[single.certID.hashAlgorithm.algorithmId];
+        const cidHash = (Object.prototype.hasOwnProperty.call(DIGEST_OID_TO_HASH, single.certID.hashAlgorithm.algorithmId) ? DIGEST_OID_TO_HASH[single.certID.hashAlgorithm.algorithmId] : undefined);
         if (!cidHash || !single.certID.serialNumber.isEqual(signer.serial)) {
             continue;
         }
@@ -171,7 +171,7 @@ function checkOcsp(
     }
 
     // Verify the BasicOCSPResponse signature over tbsResponseData (the raw signed bytes).
-    const hashName = DIGEST_OID_TO_HASH[basic.signatureAlgorithm.algorithmId];
+    const hashName = (Object.prototype.hasOwnProperty.call(DIGEST_OID_TO_HASH, basic.signatureAlgorithm.algorithmId) ? DIGEST_OID_TO_HASH[basic.signatureAlgorithm.algorithmId] : undefined);
     const tbs = basic.tbsResponseData.tbsView;
     const sig = new Uint8Array(basic.signature.valueBlock.valueHexView);
     if (!hashName || tbs.length === 0 || !verifiesSig(hashName, tbs, responder, sig)) {
@@ -229,7 +229,7 @@ function checkCrl(
         return { kind: 'reject', reason: 'proof_signature' };
     }
 
-    const hashName = DIGEST_OID_TO_HASH[crl.signatureAlgorithm.algorithmId];
+    const hashName = (Object.prototype.hasOwnProperty.call(DIGEST_OID_TO_HASH, crl.signatureAlgorithm.algorithmId) ? DIGEST_OID_TO_HASH[crl.signatureAlgorithm.algorithmId] : undefined);
     const sig = new Uint8Array(crl.signatureValue.valueBlock.valueHexView);
     if (!hashName || crl.tbsView.length === 0 || !verifiesSig(hashName, crl.tbsView, issuer.x509, sig)) {
         return { kind: 'reject', reason: 'proof_signature' };

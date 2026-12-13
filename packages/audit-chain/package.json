@@ -1,6 +1,6 @@
 {
     "name": "@zarel-ai/audit-chain",
-    "version": "1.0.1",
+    "version": "2.0.0",
     "description": "Offline verifier for Zarel audit tamper-evidence: canonical JSON, per-(tenant,log) hash chain, and a pure node:crypto chain verifier. Zero runtime dependencies.",
     "license": "Apache-2.0",
     "author": {
@@ -43,10 +43,11 @@
     "files": [
         "dist",
         "README.md",
+        "CHANGELOG.md",
         "LICENSE"
     ],
     "engines": {
-        "node": ">=18.0.0"
+        "node": ">=22.12.0"
     },
     "sideEffects": false,
     "publishConfig": {
@@ -74,11 +75,11 @@
     "devDependencies": {
         "@types/jest": "^30.0.0",
         "@types/libsodium-wrappers": "^0.7.14",
-        "@types/node": "^20.19.31",
+        "@types/node": "^24.19.4",
         "jest": "^30.2.0",
         "libsodium-wrappers": "^0.7.13",
         "ts-jest": "^29.4.9",
-        "tsup": "8.5.1",
-        "typescript": "^5.9.3"
+        "tsup": "9.0.0",
+        "typescript": "^6.0.3"
     }
 }
