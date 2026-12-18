@@ -8,39 +8,52 @@
 // own tests load its `dist/`.
 //
 // Usage, as a package's `pretest`, run in the package's directory: node <repository root>/scripts/ensure-built.mjs [--self]
+//
+// The walk is also importable (`loadPackages`, `ensureDependenciesBuilt`), for a caller whose workspace is laid out otherwise: the
+// monorepo's cutter (`scripts/by-hand/cut-public-snapshot.mjs`) builds a package's siblings the same way before it packs the package.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const packagesDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'packages');
-const manifests = new Map();
-for (const dir of readdirSync(packagesDir)) {
-    const file = join(packagesDir, dir, 'package.json');
-    if (!existsSync(file)) continue;
-    const manifest = JSON.parse(readFileSync(file, 'utf8'));
-    manifests.set(manifest.name, { dir: join(packagesDir, dir), manifest });
+/** The workspace packages in `packageDirs`, by name. */
+export function loadPackages(packageDirs) {
+    const manifests = new Map();
+    for (const dir of packageDirs) {
+        const file = join(dir, 'package.json');
+        if (!existsSync(file)) continue;
+        const manifest = JSON.parse(readFileSync(file, 'utf8'));
+        manifests.set(manifest.name, { dir, manifest });
+    }
+    return manifests;
 }
 
-const workspaceDeps = ({ manifest }) => ['dependencies', 'devDependencies', 'peerDependencies']
+const workspaceDeps = (manifests, { manifest }) => ['dependencies', 'devDependencies', 'peerDependencies']
     .flatMap((field) => Object.keys(manifest[field] ?? {}))
     .filter((name) => manifests.has(name));
 
-const done = new Set();
-function ensure(name, { force = false } = {}) {
-    if (done.has(name)) return;
-    done.add(name);
-    const entry = manifests.get(name);
-    for (const dep of workspaceDeps(entry)) ensure(dep);
-    if (!force && existsSync(join(entry.dir, 'dist'))) return;
-    console.log(`[ensure-built] building ${name}`);
-    execFileSync('npm', ['run', 'build'], { cwd: entry.dir, stdio: 'inherit' });
+/** Builds, depth first, each workspace package `name` depends on that has no `dist/` yet. `name` itself is not built. */
+export function ensureDependenciesBuilt(manifests, name, done = new Set()) {
+    const ensure = (dep) => {
+        if (done.has(dep)) return;
+        done.add(dep);
+        const entry = manifests.get(dep);
+        for (const sub of workspaceDeps(manifests, entry)) ensure(sub);
+        if (existsSync(join(entry.dir, 'dist'))) return;
+        console.log(`[ensure-built] building ${dep}`);
+        execFileSync('npm', ['run', 'build'], { cwd: entry.dir, stdio: 'inherit' });
+    };
+    for (const dep of workspaceDeps(manifests, manifests.get(name))) ensure(dep);
 }
 
-const here = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')).name;
-if (!manifests.has(here)) throw new Error(`${process.cwd()} is not a package of this repository.`);
-for (const dep of workspaceDeps(manifests.get(here))) ensure(dep);
-if (process.argv.includes('--self') && !existsSync(join(process.cwd(), 'dist'))) {
-    console.log(`[ensure-built] building ${here}`);
-    execFileSync('npm', ['run', 'build'], { stdio: 'inherit' });
+if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    const packagesDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'packages');
+    const manifests = loadPackages(readdirSync(packagesDir).map((dir) => join(packagesDir, dir)));
+    const here = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')).name;
+    if (!manifests.has(here)) throw new Error(`${process.cwd()} is not a package of this repository.`);
+    ensureDependenciesBuilt(manifests, here);
+    if (process.argv.includes('--self') && !existsSync(join(process.cwd(), 'dist'))) {
+        console.log(`[ensure-built] building ${here}`);
+        execFileSync('npm', ['run', 'build'], { stdio: 'inherit' });
+    }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1 — unreleased
+
+### Changed — the declarations are bundled with `dts-bundle-generator`
+
+The package's `.d.ts` is built by `dts-bundle-generator` and exports only what the entry exports. No runtime code and no encoding changed.
+
 ## 2.0.0
 
 ### Breaking
