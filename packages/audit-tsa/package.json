@@ -1,6 +1,6 @@
 {
     "name": "@zarel-ai/audit-tsa",
-    "version": "2.0.1",
+    "version": "2.0.2",
     "description": "Offline RFC 3161 timestamp-token verifier + Merkle inclusion proofs for Zarel external audit anchoring. Pins TSA roots; never touches the OS trust store.",
     "license": "Apache-2.0",
     "author": {
@@ -79,7 +79,7 @@
     "devDependencies": {
         "@types/jest": "^30.0.0",
         "@types/node": "^24.19.4",
-        "dts-bundle-generator": "9.5.1",
+        "dts-bundle-generator": "10.0.0",
         "jest": "^30.2.0",
         "ts-jest": "^29.4.6",
         "tsup": "9.0.0",

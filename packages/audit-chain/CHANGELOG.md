@@ -1,6 +1,18 @@
 # Changelog
 
-## 2.0.1 — unreleased
+## 2.1.0 — unreleased
+
+MINOR: a refusal that was missing is added (below); no encoding changes.
+
+### Changed — a wait for records names its plan, as the approval and the going live do
+
+`verifyDecisionEvidence` requires a `publication.awaiting_records` event to name the plan its proposal was made with, as it already required of `publication.approved` and `publication.published`. A bundle whose wait names another plan, or none, is refused (`approval_of_another_plan`, `plan_missing`).
+
+### Changed — libsodium-wrappers 0.8
+
+The package uses `libsodium-wrappers` 0.8, which ships its own types. No encoding changed: every event hash, every canonical form and the four golden vectors are byte-for-byte what 2.0.1 produced.
+
+## 2.0.1 — 2026-12-18
 
 ### Changed — the declarations are bundled with `dts-bundle-generator`
 

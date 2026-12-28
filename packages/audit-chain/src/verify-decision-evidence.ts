@@ -129,6 +129,9 @@ const sha256Hex = (text: string): string => createHash('sha256').update(text, 'u
 const record = (value: unknown): Readonly<Record<string, unknown>> =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
+/** The events of a publication that name the plan it was made with. */
+const PLANNED_EVENTS: ReadonlySet<string | null | undefined> = new Set(['publication.proposed', 'publication.approved', 'publication.awaiting_records', 'publication.published']);
+
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
 /** The version a plan's bytes plan (its `proposed_hash`); empty when they say none. */
@@ -250,8 +253,8 @@ export function verifyDecisionEvidence(input: {
     }
 
     // 5. The plans (ADR-0150 D2): each carried plan is what its bytes hash to; every believed
-    // proposal, approval and going live names one the bundle carries; and an approval, or the going
-    // live it completed, names the plan its proposal was made with.
+    // proposal, approval, wait for records and going live names one the bundle carries; and an
+    // approval, the wait it led to, or the going live it completed, names the plan its proposal was made with.
     // Each resolved plan with the version it plans, read from its own bytes.
     const resolvedPlans = new Map<string, string>();
     for (const plan of input.plans) {
@@ -263,7 +266,7 @@ export function verifyDecisionEvidence(input: {
     const citedPlans = new Set<string>();
     for (const ev of publications) {
         const type = ev.content.event_type;
-        if (type !== 'publication.proposed' && type !== 'publication.approved' && type !== 'publication.published') continue;
+        if (!PLANNED_EVENTS.has(type)) continue;
         const plan = text(record(ev.content.payload).plan);
         if (plan === '') {
             failures.push({ where: 'publications', seq: ev.seq, reason: 'plan_missing' });
@@ -283,7 +286,7 @@ export function verifyDecisionEvidence(input: {
         // A publication that went live as it was made has no proposal; one that was proposed is held
         // to it — where the bundle carries it: a slice of the chain that starts after a proposal
         // cannot say what it proposed, and is not read as saying something else.
-        const wasProposed = type === 'publication.approved' || payload.approval === 'approved';
+        const wasProposed = type !== 'publication.published' || payload.approval === 'approved';
         const proposed = proposedPlan.get(ev.content.instance_id);
         if (wasProposed && proposed !== undefined && proposed !== plan) {
             failures.push({ where: 'publications', seq: ev.seq, reason: 'approval_of_another_plan', hash: plan });
