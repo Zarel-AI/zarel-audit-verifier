@@ -92,6 +92,14 @@ describe('verifyDecisionEvidence', () => {
             expect(report.failures).toEqual([{ where: 'publications', seq: 3, reason: 'approval_of_another_plan', hash: P2B.digest }]);
         });
 
+        it('a wait for records is held to the proposal\'s plan too, and is no approval of its own', () => {
+            const waits = (plan: string): CitingEvent[] => [...PUBLICATIONS.slice(0, 3), { seq: 4, content: { tenant_name: 'demo', instance_id: 'p2', event_type: 'publication.awaiting_records', policy_version: V1.hash,
+                payload: { proposed_hash: V2.hash, plan, findings: [] } } }, { ...PUBLICATIONS[3]!, seq: 5 }];
+            expect(verify({ publications: waits(P2.digest), attestedTo: 5 })).toMatchObject({ ok: true, failures: [] });
+            expect(verify({ publications: waits(P2B.digest), plans: [P1, P2, P2B], attestedTo: 5 }).failures)
+                .toEqual([{ where: 'publications', seq: 4, reason: 'approval_of_another_plan', hash: P2B.digest }]);
+        });
+
         it('an approved publication that goes live with another plan than the one proposed is reported', () => {
             const report = verify({ publications: withPayload(4, (payload) => ({ ...payload, plan: P2B.digest })), plans: [P1, P2, P2B] });
             expect(report.failures).toEqual([{ where: 'publications', seq: 4, reason: 'approval_of_another_plan', hash: P2B.digest }]);
